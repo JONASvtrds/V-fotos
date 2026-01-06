@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Visualizador de Fotos</title>
+    <style>
+        /* --- ESTILOS GERAIS --- */
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+            touch-action: pan-y;
+        }
+
+        body {
+            background-color: #1a1a1a;
+            color: #ffffff;
+            font-family: sans-serif;
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        #app-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            width: 100%;
+            height: 100%;
+            position: relative;
+        }
+
+        /* --- ÁREA DAS FOTOS --- */
+        .carousel-viewport {
+            width: 100%;
+            overflow: hidden;
+            position: relative;
+            background-color: #000;
+            transition: all 0.3s ease; /* Animação ao mudar de modo (Tela cheia/Centro) */
+        }
+
+        /* Modo com borda (Padrão) */
+        .carousel-viewport.centered-mode {
+            width: 95%;
+            height: 75%;
+            border: 4px solid #fff;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
+
+        /* Modo Tela Cheia */
+        .carousel-viewport.full-mode {
+            width: 100%;
+            height: 100%;
+            border: none;
+            border-radius: 0;
+        }
+
+        .carousel-track {
+            display: flex;
+            height: 100%;
+            width: 100%;
+            cursor: grab;
+            will-change: transform;
+        }
+
+        .carousel-track:active {
+            cursor: grabbing;
+        }
+
+        .slide {
+            min-width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            user-select: none;
+        }
+
+        .slide img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            pointer-events: none;
+        }
+
+        /* --- BOTÕES --- */
+        .controls-area {
+            width: 100%;
+            padding: 15px;
+            background-color: #1a1a1a;
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            z-index: 100;
+            min-height: 80px;
+        }
+
+        button {
+            background-color: #333;
+            border: 2px solid #fff;
+            color: #fff;
+            padding: 15px 20px;
+            font-size: 1rem;
+            border-radius: 50px;
+            cursor: pointer;
+            font-weight: bold;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            text-transform: uppercase;
+        }
+
+        button:active {
+            background-color: #555;
+            transform: scale(0.95);
+        }
+
+        .loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #fff;
+            font-size: 1.2rem;
+            z-index: 0;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="app-container">
+        <div class="carousel-viewport centered-mode" id="viewport">
+            <div class="loading">Carregando...</div>
+            <div class="carousel-track" id="track"></div>
+        </div>
+
+        <div class="controls-area" id="controls">
+            <button id="btn-mode">⬜ Modo Foto</button>
+            <button id="btn-fullscreen">⛶ Tela Cheia</button>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * CONFIGURAÇÃO
+         */
+        const IMAGES = [
+            "https://cdn.diocesedecolatina.com.br/wp-content/uploads/2018/10/Pe.-Giovani-2-683x1024.jpg",
+            "https://i.postimg.cc/ydpwbvQy/485800263-3898184683776667-2079957113415845789-n.jpg",
+            "https://i.postimg.cc/8PpZ6hZS/Screenshot-20260106-201248-Facebook.jpg"
+        ];
+        
+        const TRANSITION_MS = 300; // Velocidade do "snap" ao soltar o dedo
+
+        // Elementos
+        const track = document.getElementById('track');
+        const viewport = document.getElementById('viewport');
+        const btnMode = document.getElementById('btn-mode');
+        const btnFullscreen = document.getElementById('btn-fullscreen');
+
+        // Estado do Slider
+        let slides = [];
+        let currentIndex = 1; // Começa na primeira imagem real (por causa dos clones)
+        let width = 0;
+        let wakeLock = null;
+
+        // Variáveis de Toque
+        let isDragging = false;
+        let startPos = 0;
+        let currentTranslate = 0;
+        let prevTranslate = 0;
+        let animationID;
+
+        function init() {
+            setupSlides();
+            
+            // Define largura inicial
+            width = viewport.clientWidth;
+            
+            // Atualiza largura se girar a tela
+            window.addEventListener('resize', () => { 
+                width = viewport.clientWidth; 
+                setPositionByIndexNoAnim(); 
+            });
+
+            requestWakeLock();
+        }
+
+        // Cria os slides com clones nas pontas para loop infinito
+        function setupSlides() {
+            // Clone do Último (para o início)
+            const lastClone = createSlide(IMAGES[IMAGES.length - 1]);
+            track.appendChild(lastClone);
+
+            // Imagens Reais
+            IMAGES.forEach(url => {
+                const slide = createSlide(url);
+                track.appendChild(slide);
+            });
+
+            // Clone do Primeiro (para o final)
+            const firstClone = createSlide(IMAGES[0]);
+            track.appendChild(firstClone);
+
+            slides = document.querySelectorAll('.slide');
+            setPositionByIndexNoAnim();
+        }
+
+        function createSlide(url) {
+            const div = document.createElement('div');
+            div.className = 'slide';
+            const img = document.createElement('img');
+            img.src = url;
+            img.draggable = false;
+            div.appendChild(img);
+            return div;
+        }
+
+        /* --- LÓGICA DE TOQUE E ARRASTE --- */
+        
+        // Eventos Touch e Mouse
+        track.addEventListener('touchstart', touchStart);
+        track.addEventListener('touchend', touchEnd);
+        track.addEventListener('touchmove', touchMove);
+        
+        track.addEventListener('mousedown', touchStart);
+        track.addEventListener('mouseup', touchEnd);
+        track.addEventListener('mouseleave', () => { if(isDragging) touchEnd() });
+        track.addEventListener('mousemove', touchMove);
+
+        // Bloqueia menu de contexto
+        window.oncontextmenu = (e) => { e.preventDefault(); return false; };
+
+        function touchStart(event) {
+            isDragging = true;
+            startPos = getPositionX(event);
+            
+            // Remove transição para o movimento ser instantâneo com o dedo
+            track.style.transition = 'none';
+            
+            animationID = requestAnimationFrame(animation);
+        }
+
+        function touchMove(event) {
+            if (isDragging) {
+                const currentPosition = getPositionX(event);
+                const currentMove = currentPosition - startPos;
+                currentTranslate = prevTranslate + currentMove;
+            }
+        }
+
+        function touchEnd() {
+            isDragging = false;
+            cancelAnimationFrame(animationID);
+
+            const movedBy = currentTranslate - prevTranslate;
+
+            // Define se muda de foto (sensibilidade: 50px)
+            if (movedBy < -50) {
+                currentIndex += 1;
+            } else if (movedBy > 50) {
+                currentIndex -= 1;
+            }
+
+            setPositionByIndex(); // Encaixa no lugar
+        }
+
+        function getPositionX(event) {
+            return event.type.includes('mouse') ? event.pageX : event.touches[0].clientX;
+        }
+
+        function animation() {
+            track.style.transform = `translateX(${currentTranslate}px)`;
+            if (isDragging) requestAnimationFrame(animation);
+        }
+
+        /* --- POSICIONAMENTO --- */
+
+        function setPositionByIndex() {
+            currentTranslate = currentIndex * -width;
+            prevTranslate = currentTranslate;
+            // Adiciona transição suave apenas na hora de soltar
+            track.style.transition = `transform ${TRANSITION_MS}ms ease-out`;
+            track.style.transform = `translateX(${currentTranslate}px)`;
+        }
+
+        function setPositionByIndexNoAnim() {
+            currentTranslate = currentIndex * -width;
+            prevTranslate = currentTranslate;
+            track.style.transition = 'none';
+            track.style.transform = `translateX(${currentTranslate}px)`;
+        }
+
+        /* --- LOOP INFINITO (Mágica dos Clones) --- */
+        track.addEventListener('transitionend', () => {
+            // Se chegou no final (clone do primeiro), pula pro primeiro real
+            if (currentIndex >= slides.length - 1) {
+                currentIndex = 1;
+                setPositionByIndexNoAnim();
+            }
+            // Se chegou no início (clone do último), pula pro último real
+            if (currentIndex <= 0) {
+                currentIndex = slides.length - 2;
+                setPositionByIndexNoAnim();
+            }
+        });
+
+        /* --- BOTÕES E MODOS --- */
+        btnMode.addEventListener('click', () => {
+            viewport.classList.toggle('centered-mode');
+            viewport.classList.toggle('full-mode');
+            
+            // Ajusta o slider após a animação do CSS
+            setTimeout(() => {
+                width = viewport.clientWidth;
+                setPositionByIndexNoAnim();
+            }, 350);
+
+            if (viewport.classList.contains('full-mode')) {
+                btnMode.innerText = "Modo Centro";
+            } else {
+                btnMode.innerText = "Modo Foto";
+            }
+        });
+
+        btnFullscreen.addEventListener('click', () => {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(e => console.log(e));
+                btnFullscreen.innerText = "Sair Tela Cheia";
+                viewport.classList.remove('centered-mode');
+                viewport.classList.add('full-mode');
+                setTimeout(() => { width = viewport.clientWidth; setPositionByIndexNoAnim(); }, 100);
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+                btnFullscreen.innerText = "Tela Cheia";
+                viewport.classList.add('centered-mode');
+                viewport.classList.remove('full-mode');
+                setTimeout(() => { width = viewport.clientWidth; setPositionByIndexNoAnim(); }, 100);
+            }
+        });
+
+        /* --- MANTER TELA LIGADA --- */
+        async function requestWakeLock() {
+            if ('wakeLock' in navigator) {
+                try {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                    document.addEventListener('visibilitychange', async () => {
+                        if (wakeLock !== null && document.visibilityState === 'visible') {
+                            wakeLock = await navigator.wakeLock.request('screen');
+                        }
+                    });
+                } catch (err) { console.log("Wake Lock erro:", err); }
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>
